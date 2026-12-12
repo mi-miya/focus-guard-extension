@@ -5,12 +5,13 @@ async function getSettings() {
   const data = await chrome.storage.sync.get(STORAGE_KEY);
   const settings = data[STORAGE_KEY];
   if (!settings) {
-    return { enabled: true, sites: DEFAULT_SITES, pauseUntil: null };
+    return { enabled: true, sites: DEFAULT_SITES, pauseUntil: null, schedule: normalizeSchedule(null) };
   }
   return {
     enabled: settings.enabled !== false,
     sites: Array.isArray(settings.sites) ? settings.sites : DEFAULT_SITES,
-    pauseUntil: Number.isFinite(settings.pauseUntil) ? settings.pauseUntil : null
+    pauseUntil: Number.isFinite(settings.pauseUntil) ? settings.pauseUntil : null,
+    schedule: normalizeSchedule(settings.schedule)
   };
 }
 
@@ -60,10 +61,24 @@ async function render() {
     return;
   }
 
-  statusTitle.textContent = settings.enabled ? "ブロック中" : "停止中";
-  statusText.textContent = settings.enabled
-    ? `${settings.sites.filter((line) => !String(line).trim().startsWith("!")).length}件のURLを止めています。`
-    : "今はブロックしていません。";
+  const siteCount = settings.sites.filter((line) => !String(line).trim().startsWith("!")).length;
+  const schedule = getScheduleState(settings.schedule);
+  // 「毎日 終日」のように切り替わりが1週間以上先なら、終わりの時刻は出さない。
+  const nextChange = schedule.nextChange && schedule.nextChange - Date.now() < 7 * 24 * 60 * 60 * 1000
+    ? formatScheduleTime(schedule.nextChange)
+    : null;
+
+  if (settings.enabled && !schedule.active) {
+    statusTitle.textContent = "時間外";
+    statusText.textContent = nextChange
+      ? `今はブロックする時間帯ではありません。${nextChange}からブロックします。`
+      : "今はブロックする時間帯ではありません。";
+  } else {
+    statusTitle.textContent = settings.enabled ? "ブロック中" : "停止中";
+    statusText.textContent = settings.enabled
+      ? `${siteCount}件のURLを止めています。${nextChange ? `（${nextChange}まで）` : ""}`
+      : "今はブロックしていません。";
+  }
   toggleButton.textContent = settings.enabled ? "期限なしで停止する" : "再開する";
   toggleButton.classList.toggle("subtle", settings.enabled);
 }

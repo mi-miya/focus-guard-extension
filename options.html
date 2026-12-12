@@ -29,6 +29,25 @@
     </label>
     <div id="ruleList" class="ruleList"></div>
     <button id="addRule" type="button" class="secondary addRule">＋ 行を追加</button>
+
+    <section class="scheduleSection" aria-labelledby="scheduleHeading">
+      <h2 id="scheduleHeading">ブロックする時間帯</h2>
+      <label class="switchRow">
+        <input id="scheduleEnabled" type="checkbox">
+        <span>曜日と時間で絞り込む</span>
+      </label>
+      <p class="muted smallText">オフのときは、いつでもブロックします。オンにすると、下の時間帯のあいだだけブロックします。時間帯は何行でも追加できます。<br>終わりの時刻を始まりより前にすると、日付をまたぎます（例: 22:00〜2:00 は翌日の2:00まで）。始まりと終わりを同じにすると24時間（00:00〜00:00 で終日）です。</p>
+      <fieldset id="slotFieldset" class="slotFieldset">
+        <legend class="visuallyHidden">時間帯</legend>
+        <div id="slotList" class="slotList"></div>
+        <div class="slotPresets">
+          <button id="addSlot" type="button" class="secondary">＋ 時間帯を追加</button>
+          <button type="button" class="secondary slotPreset" data-days="1,2,3,4,5" data-start="09:00" data-end="18:00">平日 9〜18時</button>
+          <button type="button" class="secondary slotPreset" data-days="0,6" data-start="00:00" data-end="00:00">土日 終日</button>
+        </div>
+      </fieldset>
+    </section>
+
     <div class="buttonRow">
       <button id="save" type="button">保存</button>
       <button id="reset" type="button" class="secondary">初期値に戻す</button>
@@ -36,6 +55,7 @@
     <p id="message" class="message"></p>
   </main>
   <script src="rules.js"></script>
+  <script src="schedule.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

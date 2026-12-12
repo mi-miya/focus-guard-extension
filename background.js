@@ -1,26 +1,43 @@
-importScripts("rules.js");
+importScripts("rules.js", "schedule.js");
 
 const DEFAULT_SITES = ["x.com", "twitter.com", "youtube.com", "youtu.be", "facebook.com"];
 const STORAGE_KEY = "focusGuardSettings";
 const STATS_KEY = "focusGuardStats";
 const PAUSE_ALARM_NAME = "focusGuardPauseUntil";
+const SCHEDULE_ALARM_NAME = "focusGuardSchedule";
 let updateRulesQueue = Promise.resolve();
 
 async function getSettings() {
   const data = await chrome.storage.sync.get(STORAGE_KEY);
   const settings = data[STORAGE_KEY];
   if (!settings) {
-    return { enabled: true, sites: DEFAULT_SITES, pauseUntil: null };
+    return { enabled: true, sites: DEFAULT_SITES, pauseUntil: null, schedule: normalizeSchedule(null) };
   }
   return {
     enabled: settings.enabled !== false,
     sites: Array.isArray(settings.sites) ? settings.sites : DEFAULT_SITES,
-    pauseUntil: Number.isFinite(settings.pauseUntil) ? settings.pauseUntil : null
+    pauseUntil: Number.isFinite(settings.pauseUntil) ? settings.pauseUntil : null,
+    schedule: normalizeSchedule(settings.schedule)
   };
 }
 
 function isPaused(settings) {
   return Boolean(settings.pauseUntil && settings.pauseUntil > Date.now());
+}
+
+// 有効・一時解除中でない・時間帯の中、のすべてを満たすときだけブロックする。
+function isBlockingActive(settings, now = Date.now()) {
+  return settings.enabled && !isPaused(settings) && getScheduleState(settings.schedule, now).active;
+}
+
+// 次に時間帯が切り替わる時刻にアラームを仕掛け、そこでルールを付け外しする。
+async function setScheduleAlarm(settings) {
+  await chrome.alarms.clear(SCHEDULE_ALARM_NAME);
+  if (!settings.enabled || !isScheduleLimited(settings.schedule)) return;
+  const { nextChange } = getScheduleState(settings.schedule);
+  if (nextChange && nextChange > Date.now()) {
+    await chrome.alarms.create(SCHEDULE_ALARM_NAME, { when: nextChange });
+  }
 }
 
 async function setPauseAlarm(pauseUntil) {
@@ -255,7 +272,8 @@ async function updateRules() {
   const removeRuleIds = existingRules.map((rule) => rule.id);
   const settings = await getSettings();
   const paused = isPaused(settings);
-  const addRules = settings.enabled && !paused ? await createRules(settings.sites) : [];
+  const active = isBlockingActive(settings);
+  const addRules = active ? await createRules(settings.sites) : [];
 
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds,
@@ -267,7 +285,8 @@ async function updateRules() {
     await chrome.storage.sync.set({ [STORAGE_KEY]: settings });
   }
   await setPauseAlarm(settings.pauseUntil);
-  await chrome.action.setBadgeText({ text: settings.enabled && !paused ? "ON" : "" });
+  await setScheduleAlarm(settings);
+  await chrome.action.setBadgeText({ text: active ? "ON" : "" });
 }
 
 function queueRulesUpdate() {
@@ -287,7 +306,7 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 chrome.runtime.onStartup.addListener(queueRulesUpdate);
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === PAUSE_ALARM_NAME) {
+  if (alarm.name === PAUSE_ALARM_NAME || alarm.name === SCHEDULE_ALARM_NAME) {
     queueRulesUpdate();
   }
 });
@@ -301,26 +320,25 @@ chrome.webNavigation.onBeforeNavigate.addListener((details) => {
   if (details.frameId !== 0) return;
 
   getSettings()
-    .then((settings) => {
-      if (!settings.enabled) return null;
-
-      // 一時解除の期限が切れていたら、アラームの発火を待たずにここでブロックルールを復帰させる。
-      // （MV3ではService Worker停止中にアラームが遅延・不発になることがあり、
-      //  それだけに頼ると期限を過ぎてもサイトが開けてしまうため。）
-      const pauseExpired = Boolean(settings.pauseUntil && settings.pauseUntil <= Date.now());
-      if (pauseExpired) {
-        queueRulesUpdate();
-      }
-
-      // まだ解除期間内なら何もしない。
-      if (!pauseExpired && isPaused(settings)) return null;
-
+    .then(async (settings) => {
       const matchedSite = findMatchingRule(details.url, settings.sites);
       if (!matchedSite) return null;
 
-      // 期限切れ直後はDNRルールの再登録が間に合わないことがあるので、
+      // 一時解除の期限切れや時間帯の切り替わりは、アラームの発火を待たずにここでも確かめる。
+      // （MV3ではService Worker停止中にアラームが遅延・不発になることがあり、
+      //  それだけに頼ると、時間になってもサイトが開けたり、時間外なのに止まったりするため。）
+      const active = isBlockingActive(settings);
+      const registeredRules = await chrome.declarativeNetRequest.getDynamicRules();
+      const registered = registeredRules.some((rule) => rule.action.type === "redirect");
+      if (active !== registered) {
+        queueRulesUpdate();
+      }
+
+      if (!active) return null;
+
+      // 切り替わった直後はDNRルールの登録が間に合わないことがあるので、
       // この遷移自体もブロックページへ明示的に飛ばして確実に止める。
-      if (pauseExpired && Number.isFinite(details.tabId) && details.tabId >= 0) {
+      if (!registered && Number.isFinite(details.tabId) && details.tabId >= 0) {
         chrome.tabs
           .update(details.tabId, { url: chrome.runtime.getURL("blocked.html") })
           .catch(() => {});
